@@ -55,9 +55,9 @@ cmp.setup({
   }, {
     { name = "buffer" },
   }),
-  -- performance = {
-  --   fetching_timeout = 2000
-  -- },
+  performance = {
+    fetching_timeout = 2000
+  },
   window = {
     -- completion = cmp.config.window.bordered(),
     -- documentation = cmp.config.window.bordered(),
