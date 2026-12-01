@@ -29,6 +29,17 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+vim.filetype.add({ extension = { agc = "agentica" } })
+
+vim.api.nvim_create_autocmd("FileType", {
+  group = filetype_indent,
+  pattern = "agentica",
+  callback = function()
+    vim.opt_local.commentstring = "# %s"
+    vim.opt_local.comments = ":##,:#"
+  end,
+})
+
 opt.spell = true
 opt.spelllang = { "en_us" }
 opt.mouse = "a"
