@@ -1,6 +1,6 @@
 ---
 name: software-design
-description: Choose and check code design - where logic lives, module and component interfaces, dependencies, state, error flow, and which design pattern, if any, fits. Use when adding a module, component, type or public function, introducing an abstraction or dependency, restructuring code, or judging a design, in Agentica, Python, HTML, CSS/Sass, JavaScript/TypeScript or other languages. Not for local bug fixes, formatting and naming style, language syntax, throwaway prototypes or full pull request review.
+description: Choose and check code design - where logic lives, module and component interfaces, dependencies, state, error flow, and which design pattern, if any, fits. Use when adding a module, component, type or public function, introducing an abstraction or dependency, refactoring or restructuring code, splitting a large module, or judging a design, including requests framed as KISS, SOLID, DDD (domain-driven design) or hexagonal / ports and adapters, in Agentica, Python, HTML, CSS/Sass, JavaScript/TypeScript or other languages. Not for local bug fixes, formatting and naming style, language syntax, throwaway prototypes or full pull request review.
 ---
 
 # Software design
@@ -35,6 +35,24 @@ doing it unasked.
     running end to end before widening it.
 12. Test behavior through the public interface, so internals can change without
     rewriting tests.
+
+## Refactors
+
+When asked for a refactor, often framed as KISS, SOLID, DDD or hexagonal, map
+the request onto the rules above:
+- DDD is rules 6 and 9: the code speaks the domain's language, and each rule
+  has one home in plain domain types.
+- Hexagonal is rules 4 and 5: a pure core, with I/O, devices and frameworks as
+  adapters at the edge.
+- SOLID and KISS are rules 1 to 3: small interfaces, one reason to change each,
+  and no layer that nothing varies.
+
+A refactor changes no behavior. Prove that with the existing tests left
+unchanged, plus an output that must stay byte-identical where one exists (a
+generated plan, a rendered page, a dump). Keep it a separate change from the
+feature it prepares, and move one cohesive piece at a time. When the module is
+too big for one reviewable change, move the piece the feature needs first and
+list the next splits instead of doing them.
 
 ## Per language
 
