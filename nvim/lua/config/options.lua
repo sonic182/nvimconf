@@ -8,6 +8,8 @@ opt.tabstop = 2
 opt.shiftwidth = 2
 opt.autoindent = true
 
+vim.filetype.add({ extension = { agc = "agentica" } })
+
 local filetype_indent = vim.api.nvim_create_augroup("FileTypeIndent", { clear = true })
 
 vim.api.nvim_create_autocmd("FileType", {
@@ -29,7 +31,30 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
-vim.filetype.add({ extension = { agc = "agentica" } })
+function _G.agentica_indent()
+  local lnum = vim.v.lnum
+  local prev = vim.fn.prevnonblank(lnum - 1)
+  if prev == 0 then
+    return 0
+  end
+  local sw = vim.fn.shiftwidth()
+  local ind = vim.fn.indent(prev)
+  local prev_line = vim.fn.getline(prev):gsub("%s+#.*$", ""):gsub("%s+$", "")
+  local prev_head = prev_line:match("^%s*(%a+)")
+  local openers = {
+    def = true, struct = true, enum = true, ["if"] = true, elsif = true,
+    ["else"] = true, ["while"] = true, ["for"] = true, case = true,
+  }
+  if (openers[prev_head] or prev_line:match("%f[%w]do$") or prev_line:match("%f[%w]do%s*|[^|]*|$")
+      or prev_line:match("%->$")) and not prev_line:match("%f[%w]end$") then
+    ind = ind + sw
+  end
+  local cur_head = vim.fn.getline(lnum):match("^%s*(%a+)")
+  if cur_head == "end" or cur_head == "elsif" or cur_head == "else" then
+    ind = ind - sw
+  end
+  return math.max(ind, 0)
+end
 
 vim.api.nvim_create_autocmd("FileType", {
   group = filetype_indent,
@@ -37,6 +62,8 @@ vim.api.nvim_create_autocmd("FileType", {
   callback = function()
     vim.opt_local.commentstring = "# %s"
     vim.opt_local.comments = ":##,:#"
+    vim.opt_local.indentexpr = "v:lua.agentica_indent()"
+    vim.opt_local.indentkeys = "0{,0},0),0],!^F,o,O,e,=end,=elsif,=else"
   end,
 })
 
@@ -100,6 +127,19 @@ if has_treesitter then
   }
 
   if type(treesitter.install) == "function" then
+    vim.api.nvim_create_autocmd("User", {
+      pattern = "TSUpdate",
+      callback = function()
+        require("nvim-treesitter.parsers").agentica = {
+          install_info = {
+            url = "https://github.com/agentica-lang/tree-sitter-agentica",
+            branch = "master",
+            queries = "queries",
+          },
+        }
+      end,
+    })
+
     treesitter.setup({
       install_dir = vim.fn.stdpath("data") .. "/site",
     })
