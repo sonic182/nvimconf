@@ -135,6 +135,22 @@ local servers = {
   },
 }
 
+-- Agentica (agc-lsp) from $AGC_LSP. The launcher compiles the server with
+-- $AGENTICA, so pin it to the same binary that prints the builtin catalog.
+local agc_lsp, agentica_bin = vim.env.AGC_LSP, vim.env.AGENTICA
+if agc_lsp and agentica_bin then
+  servers["agc-lsp"] = {
+    filetypes = { "agentica" },
+    cmd = { agc_lsp, "--agentica", agentica_bin },
+    cmd_env = { AGENTICA = agentica_bin },
+    root_markers = { "agentica.toml", ".git" },
+    init_options = {
+      logLevel = "warning",
+      clientLogLevel = "error",
+    },
+  }
+end
+
 -- Enable only installed servers
 for server_name, config in pairs(servers) do
   if config.cmd and executable(config.cmd[1]) then
