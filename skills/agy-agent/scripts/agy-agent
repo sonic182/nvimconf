@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HOME_DIR="${AGY_AGENT_HOME:-$HOME/.cache/agy-agent}"
+DEFAULT_MODEL="${AGY_AGENT_MODEL:-neon}"
+
+die() { echo "agy-agent: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  agy-agent start <name> [--repo DIR] [--base REF] [--model M] [--effort E]
+                         [--no-worktree] (--prompt-file F | -)
+      M: neon | hydrogen | carbon | opus | sonnet | orchestrator[-neon|-argon] | a full id from `agy models`
+      E: low | medium | high | xhigh (default medium; carbon, opus and sonnet have no xhigh)
+  agy-agent resume <name> [message | -]
+  agy-agent say <name> <message | ->     queue a message the agent reads after its next tool call
+  agy-agent pause <name>                 interrupt the run, keep worktree and conversation
+  agy-agent stop <name>                  kill the run, remove worktree, branch, conversation and state
+  agy-agent status [name]
+  agy-agent log <name> [lines] [--raw]
+
+start and resume run in the foreground until the turn ends: launch them in the
+background and wait for their exit. The exit prints the state and the agent's
+last message.
+EOF
+}
+
+dir_of() { echo "$HOME_DIR/$1"; }
+
+need_agent() {
+  [[ -n "${1:-}" ]] || die "missing agent name"
+  [[ -d "$(dir_of "$1")" ]] || die "no agent named $1 (see: agy-agent status)"
+}
+
+meta() { sed -n "s/^$2=//p" "$(dir_of "$1")/meta" | tail -1; }
+set_meta() { echo "$2=$3" >> "$(dir_of "$1")/meta"; }
+
+pgid_of() { cat "$(dir_of "$1")/pgid" 2>/dev/null || true; }
+
+alive() {
+  local pg; pg="$(pgid_of "$1")"
+  [[ -n "$pg" ]] && kill -0 -- "-$pg" 2>/dev/null
+}
+
+wait_gone() {
+  local pg="$1" secs="$2"
+  for _ in $(seq 1 $((secs * 2))); do kill -0 -- "-$pg" 2>/dev/null || return 0; sleep 0.5; done
+  return 1
+}
+
+# agy runs each tool command in its own session, outside agy's process group.
+descendants() {
+  local p
+  for p in $(pgrep -P "$1" || true); do echo "$p"; descendants "$p"; done
+}
+
+# Signal agy, wait for it, then kill the tool commands it left behind.
+halt() {
+  local pg="$1" sig="$2" kids p
+  kids="$(descendants "$pg")"
+  kill "-$sig" -- "-$pg" 2>/dev/null || true
+  wait_gone "$pg" 20 || { kill -KILL -- "-$pg" 2>/dev/null || true; wait_gone "$pg" 5 || true; }
+  for p in $kids; do kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true; done
+}
+
+state_of() {
+  local d; d="$(dir_of "$1")"
+  if alive "$1"; then echo running
+  elif [[ -f "$d/paused" ]]; then echo paused
+  elif [[ ! -f "$d/exit" ]]; then echo new
+  elif [[ "$(cat "$d/exit")" != 0 ]]; then echo failed
+  elif head -c 9 "$d/last.md" 2>/dev/null | grep -q '^QUESTION:'; then echo question
+  else echo done
+  fi
+}
+
+model_id() {
+  local model="$1" effort="$2"
+  case "$model" in
+    neon|hydrogen) echo "gemini-4-$model-$effort" ;;
+    carbon|opus|sonnet)
+      [[ "$effort" != xhigh ]] || die "$model has no xhigh effort; use high or another model"
+      case "$model" in
+        carbon) echo "gemini-4-carbon-$effort" ;;
+        *) echo "claude-$model-5-5-$effort" ;;
+      esac ;;
+    orchestrator) echo "gemini-pro-orchestrator" ;;
+    orchestrator-neon|orchestrator-argon) echo "gemini-pro-$model" ;;
+    *) echo "$model" ;;
+  esac
+}
+
+preamble() {
+  local name="$1" d workdir branch
+  d="$(dir_of "$name")"; workdir="$(meta "$name" workdir)"; branch="$(meta "$name" branch)"
+  cat <<EOF
+You are a delegated coding agent. A coordinator (another AI agent working with the user) gave you this task and reads your final message.
+
+Rules:
+- Supervisor channel: after every tool call, run \`cat $d/inbox.md\`. If it is not empty, treat its content as a new instruction from the coordinator that overrides earlier ones, then empty it with \`: > $d/inbox.md\`.
+- Work only inside $workdir${branch:+ on branch $branch}. Commit your changes there with Conventional Commits messages. Never push, never switch or delete branches, never touch other directories.
+- Do not ask questions with your question tool and do not wait for the user: nobody answers them in this mode.
+- If you need a decision you cannot make from the task and the code, stop and make your final message start with \`QUESTION:\`, followed by the question and the options you see.
+- Otherwise end with a final message that starts with \`DONE:\` and says what changed, the commits, the checks you ran and what you could not verify.
+
+Task:
+EOF
+}
+
+finish() {
+  local name="$1" rc="$2" d; d="$(dir_of "$name")"
+  echo "$rc" > "$d/exit"
+  rm -f "$d/pgid"
+  [[ -f "$d/pause-requested" ]] && touch "$d/paused"
+  rm -f "$d/pause-requested"
+  echo "agent: $name"
+  echo "state: $(state_of "$name")"
+  echo "workdir: $(meta "$name" workdir)"
+  [[ -n "$(meta "$name" branch)" ]] && echo "branch: $(meta "$name" branch)"
+  echo "session: $(meta "$name" session)"
+  echo "--- last message"
+  cat "$d/last.md" 2>/dev/null || echo "(none)"
+}
+
+events() { jq -R -r "fromjson? | $1" "$2" 2>/dev/null || true; }
+
+run_agy() {
+  local name="$1" msg="$2"; shift 2
+  local d workdir; d="$(dir_of "$name")"; workdir="$(meta "$name" workdir)"
+  rm -f "$d/exit" "$d/paused" "$d/last.md" "$d/pgid"
+  : > "$d/inbox.md"
+  echo "===== $(date -Is) agy $*" >> "$d/log.all"
+  # setsid may fork, so the new session's leader writes its own pid as the group id.
+  setsid -w bash -c 'echo $$ > "$1"; cd "$2" || exit 1; shift 2; exec "$@"' _ \
+    "$d/pgid" "$workdir" agy -p "$msg" "$@" \
+    --dangerously-skip-permissions --output-format stream-json < /dev/null > "$d/log" 2>&1 &
+  local pid=$! rc=0
+  for _ in $(seq 1 20); do [[ -s "$d/pgid" ]] && break; sleep 0.1; done
+  wait "$pid" || rc=$?
+  cat "$d/log" >> "$d/log.all"
+  if [[ -z "$(meta "$name" session)" ]]; then
+    local sid; sid="$(events 'select(.event=="init") | .conversation_id' "$d/log" | head -1)"
+    [[ -n "$sid" ]] && set_meta "$name" session "$sid"
+  fi
+  events 'select(.event=="result") | .result.response' "$d/log" > "$d/last.md"
+  [[ -s "$d/last.md" ]] || rm -f "$d/last.md"
+  local status; status="$(events 'select(.event=="result") | .result.status' "$d/log" | tail -1)"
+  [[ $rc == 0 && "$status" != SUCCESS ]] && rc=1
+  finish "$name" "$rc"
+}
+
+read_text() {
+  if [[ "${1:-}" == "-" ]]; then cat; elif [[ -n "${1:-}" ]]; then printf '%s\n' "$1"; else die "missing text"; fi
+}
+
+cmd_start() {
+  local name="${1:-}"; shift || true
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "name must be lowercase letters, digits and hyphens"
+  local repo="$PWD" base="HEAD" effort="medium" model="$DEFAULT_MODEL" worktree=1 prompt=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="$2"; shift 2 ;;
+      --base) base="$2"; shift 2 ;;
+      --effort) effort="$2"; shift 2 ;;
+      --model) model="$2"; shift 2 ;;
+      --no-worktree) worktree=0; shift ;;
+      --prompt-file) prompt="$(cat "$2")"; shift 2 ;;
+      -) prompt="$(cat)"; shift ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+  [[ -n "$prompt" ]] || die "missing prompt: pass --prompt-file F or - with the prompt on stdin"
+  [[ "$effort" =~ ^(low|medium|high|xhigh)$ ]] || die "effort must be low, medium, high or xhigh"
+  local id; id="$(model_id "$model" "$effort")"
+  agy models 2>/dev/null | cut -f1 | grep -qx "$id" || die "model $id is not in \`agy models\`"
+  local d; d="$(dir_of "$name")"
+  [[ -e "$d" ]] && die "agent $name already exists; resume it or stop it first"
+  repo="$(cd "$repo" && pwd)"
+  mkdir -p "$d"
+  local workdir="$repo" branch=""
+  if [[ $worktree == 1 ]]; then
+    git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { rm -rf "$d"; die "$repo is not a git repository (use --no-worktree)"; }
+    branch="agy/$name"
+    workdir="$d/worktree"
+    git -C "$repo" worktree add -q -b "$branch" "$workdir" "$base" || { rm -rf "$d"; die "could not create the worktree"; }
+  fi
+  { echo "repo=$repo"; echo "workdir=$workdir"; echo "branch=$branch"
+    echo "model=$id"; echo "session="; } > "$d/meta"
+  { preamble "$name"; echo "$prompt"; } > "$d/prompt.md"
+  run_agy "$name" "$(cat "$d/prompt.md")" --model "$id"
+}
+
+cmd_resume() {
+  local name="${1:-}"; need_agent "$name"; shift
+  alive "$name" && die "$name is running; pause it first or use say"
+  local d sid msg; d="$(dir_of "$name")"; sid="$(meta "$name" session)"
+  [[ -n "$sid" ]] || die "$name has no session id yet"
+  if [[ $# -gt 0 ]]; then msg="$(read_text "$1")"
+  else msg="You were paused. Continue the task where you left off, without repeating work that already finished."; fi
+  msg="$msg
+
+(Keep the rules of your first message: read $d/inbox.md after every tool call, work only in your workdir, never push, and end with QUESTION: or DONE:.)"
+  run_agy "$name" "$msg" --conversation "$sid" --model "$(meta "$name" model)"
+}
+
+cmd_say() {
+  local name="${1:-}"; need_agent "$name"; shift
+  alive "$name" || die "$name is not running; use resume <name> <message>"
+  read_text "${1:-}" >> "$(dir_of "$name")/inbox.md"
+  echo "queued for $name; it reads the inbox after its next tool call"
+}
+
+cmd_pause() {
+  local name="${1:-}"; need_agent "$name"
+  alive "$name" || die "$name is not running"
+  local d pg; d="$(dir_of "$name")"; pg="$(pgid_of "$name")"
+  touch "$d/pause-requested"
+  halt "$pg" INT
+  echo "paused $name; resume it with: agy-agent resume $name [message]"
+}
+
+cmd_stop() {
+  local name="${1:-}"; need_agent "$name"
+  local d; d="$(dir_of "$name")"
+  if alive "$name"; then
+    halt "$(pgid_of "$name")" TERM
+  fi
+  local repo branch sid
+  repo="$(meta "$name" repo)"; branch="$(meta "$name" branch)"; sid="$(meta "$name" session)"
+  if [[ -n "$branch" ]]; then
+    git -C "$repo" worktree remove --force "$d/worktree" 2>/dev/null || true
+    git -C "$repo" worktree prune
+    git -C "$repo" branch -D "$branch" >/dev/null 2>&1 || true
+  fi
+  [[ -n "$sid" ]] && { agy conversations clean -y "$sid" >/dev/null 2>&1 || true; }
+  rm -rf "$d"
+  echo "stopped and removed $name${branch:+ (worktree and branch $branch)}"
+}
+
+cmd_status() {
+  if [[ -n "${1:-}" ]]; then
+    need_agent "$1"
+    local d; d="$(dir_of "$1")"
+    echo "agent: $1"; echo "state: $(state_of "$1")"
+    for key in repo workdir branch model session; do
+      echo "$key: $(meta "$1" "$key")"
+    done
+    echo "--- last message"; cat "$d/last.md" 2>/dev/null || echo "(none yet)"
+    return
+  fi
+  [[ -d "$HOME_DIR" ]] || { echo "no agents"; return; }
+  local any=0
+  for d in "$HOME_DIR"/*/; do
+    [[ -f "$d/meta" ]] || continue
+    any=1
+    local n; n="$(basename "$d")"
+    printf '%s\t%s\t%s\t%s\n' "$n" "$(state_of "$n")" "$(meta "$n" branch)" "$(meta "$n" workdir)"
+  done
+  [[ $any == 1 ]] || echo "no agents"
+}
+
+cmd_log() {
+  local name="${1:-}"; need_agent "$name"; shift
+  local lines=40 raw=0
+  for a in "$@"; do if [[ "$a" == --raw ]]; then raw=1; else lines="$a"; fi; done
+  local log; log="$(dir_of "$name")/log"
+  if [[ $raw == 1 ]]; then tail -n "$lines" "$log"; return; fi
+  events '
+    if .event == "step_update" and .step_update.step_type == "tool" and .step_update.state == "ACTIVE" then
+      "> \(.step_update.tool_name) \(.step_update.tool_info.parameters // {} | tostring | .[0:200])"
+    elif .event == "result" then "== \(.result.status): \(.result.response)"
+    elif .event == "init" then "== conversation \(.conversation_id) model \(.init.model)"
+    elif .event == "step_update" then empty
+    else tostring end' "$log" | tail -n "$lines"
+}
+
+command -v agy >/dev/null || die "agy CLI not found on PATH"
+command -v jq >/dev/null || die "jq not found on PATH"
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  start) cmd_start "$@" ;;
+  resume) cmd_resume "$@" ;;
+  say) cmd_say "$@" ;;
+  pause) cmd_pause "$@" ;;
+  stop) cmd_stop "$@" ;;
+  status) cmd_status "$@" ;;
+  log) cmd_log "$@" ;;
+  ""|-h|--help|help) usage ;;
+  *) die "unknown command $cmd (see --help)" ;;
+esac

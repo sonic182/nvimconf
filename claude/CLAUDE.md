@@ -3,13 +3,9 @@
 
 Use `rg` for plain text (strings, comments, config, logs). Do not use `grep` when `rg` is available.
 
-## Subagents
-
-Do NOT use subagents unless the user explicitly asks for one or an active skill requires one.
-
 ## Code Comments
 
-Do not add comments to code changes unless the user explicitly requests them, even when the code is complex or new.
+Commenting code when doing software development shall be the minimal, prefer self explainatory code, and comment really complex algorithms that are not easy to get it on a first look. The user may ask for more but you shall avoid code documentation at first, less is more.
 
 ## Writing Tests
 

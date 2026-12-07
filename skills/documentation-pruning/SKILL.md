@@ -206,6 +206,15 @@ nothing else checks the change, so run the checks that CI would have run.
   still match.
 - Run generators or site builds only when in scope and their content changed.
 - Run targeted tests if examples or executable documentation changed.
+- **Sentence sweep.** Comparing identifiers misses lost contracts: a removed
+  condition is a sentence ("does not", "only", "unless", "must", "never", "at
+  most", "is an error", "cannot"). Run
+  `~/.claude/skills/documentation-pruning/scripts/contract_sweep.py OLD NEW`
+  (a file or folder each; old text via `<(git show BASE:path)`): it lists
+  those sentences with under 75% of their word triples in the new text. Read
+  each; restore the ones that still hold.
+- Ask a reviewer only "what contract was lost?". Contract-heavy docs shrink
+  about 20–25%; a cut near 50% usually lost rules.
 
 Report:
 
