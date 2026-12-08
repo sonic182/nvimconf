@@ -1,6 +1,6 @@
 ---
 name: software-design
-description: Choose and check code design - where logic lives, module and component interfaces, dependencies, state, error flow, and which design pattern, if any, fits. Use when adding a module, component, type or public function, introducing an abstraction or dependency, refactoring or restructuring code, splitting a large module, or judging a design, including requests framed as KISS, SOLID, DDD (domain-driven design) or hexagonal / ports and adapters, in Agentica, Python, HTML, CSS/Sass, JavaScript/TypeScript or other languages. Not for local bug fixes, formatting and naming style, language syntax, throwaway prototypes or full pull request review.
+description: Choose and check code design - where logic lives, module and component interfaces, dependencies, state, error flow, the architecture of a codebase, and which design pattern, if any, fits. Use when adding a module, component, type or public function, introducing an abstraction or dependency, refactoring or restructuring code, splitting a large module, reorganizing folders, planning a refactor campaign across many modules, or judging a design, including requests framed as KISS, SOLID, DDD (domain-driven design), hexagonal / ports and adapters, layered or MVC, in Agentica, Python, HTML, CSS/Sass, JavaScript/TypeScript or other languages. Not for local bug fixes, formatting and naming style, language syntax, throwaway prototypes or full pull request review.
 ---
 
 # Software design
@@ -36,6 +36,20 @@ doing it unasked.
 12. Test behavior through the public interface, so internals can change without
     rewriting tests.
 
+## Architecture
+
+Before a change that sets or moves structure (new folders, layers, a module
+boundary, a reorganization), find the architecture the project already chose:
+its agent instructions (`AGENTS.md`, `CLAUDE.md`), decision records, README and
+the existing layout. Follow it.
+
+When nothing states one, ask the user before restructuring. Offer the options
+that fit the code, with a recommendation from what the code already does:
+hexagonal (pure core, ports, adapters), DDD (bounded contexts named after the
+domain), layered or MVC, vertical slices by feature, or another they name.
+Record the answer where the project keeps decisions, so it is not asked again.
+Do not ask for a local change that adds no structure.
+
 ## Refactors
 
 When asked for a refactor, often framed as KISS, SOLID, DDD or hexagonal, map
@@ -53,6 +67,41 @@ generated plan, a rendered page, a dump). Keep it a separate change from the
 feature it prepares, and move one cohesive piece at a time. When the module is
 too big for one reviewable change, move the piece the feature needs first and
 list the next splits instead of doing them.
+
+## Campaigns
+
+A refactor that spans many modules, or more than one reviewable change, is a
+campaign: analyze, report, then refactor from the report. Do not start moving
+code before the report exists.
+
+1. **Analyze.** When subagents are available, start read-only analysts in
+   parallel, one per area (a layer, a package, a group of modules). Give each
+   the paths, the rules above and the architecture from the previous section,
+   but not your conclusion. Each reports, with `path:line`:
+   - its modules, their size and what each one owns;
+   - the import graph and any cycle;
+   - I/O, tasks or global state inside code meant to be pure;
+   - catch-all modules, rules with two homes, and types that tie layers
+     together (for example a shared record whose functions take runtime types);
+   - the cost of each finding, and the smallest move that removes it.
+
+   Without subagents, do the same analysis yourself, area by area.
+2. **Report.** Merge the findings into one report:
+   - the architecture as it is;
+   - the target;
+   - the violations, ranked by cost;
+   - the constraints that limit the target (cycles, shared types);
+   - a sequence of changes, each small and green alone.
+
+   Show it to the user and get the target and the sequence confirmed. Do not
+   promise a boundary the constraints forbid; say what blocks it instead.
+3. **Refactor.** One cohesive move per change, in the reported order. In the
+   first change, add a test that enforces the boundary (for example, an import
+   direction check over the source folders), so later changes cannot undo it.
+   Keep the existing tests unchanged apart from import paths. Review each
+   change for design as well as bugs, against the report.
+4. **Close.** Record the architecture and its rule in the project's decisions
+   and agent instructions. List the splits that are left.
 
 ## Per language
 
