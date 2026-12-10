@@ -15,7 +15,7 @@ Resolve actionable inline PR review comments while preserving existing behavior,
 
 ### 0. Recall what is already known
 
-If the gmem MCP server is connected, call `recall` once on the component or area the PR touches
+If the `gmem` CLI is installed, run `GRAPHMEM_SOURCE=agent gmem search "<area>" --limit 5` once on the component or area the PR touches
 before reading any file. A reviewer's premise may already have been settled — confirmed or
 disproved — in an earlier session.
 
@@ -56,7 +56,7 @@ Resolved threads are already filtered out. An `outdated: true` thread points at 
 
 For each affected file:
 
-* `code_outline` the file first when the gmem code tools are listed, and read only the symbols enclosing each commented line; read the full file only without them
+* `gmem code outline` the file first when the gmem CLI is installed, and read only the symbols enclosing each commented line; read the full file only without them
 * Inspect the area around each referenced line
 * Apply all relevant fixes in that file together when possible
 
@@ -64,7 +64,7 @@ For each affected file:
 
 For each comment:
 
-1. Read the enclosing symbol and the code it depends on. Locate definitions in other files with `find_symbol` and read the returned range, not the whole file; find callers and usages with `rg -w` or `ast-grep`
+1. Read the enclosing symbol and the code it depends on. Locate definitions in other files with `gmem code find` and read the returned range, not the whole file; find callers and usages with `rg -w` or `ast-grep`
 2. Understand the reviewer's intent, not just the literal wording
 3. Fix the class of defect, not only the commented line: look for sibling cases of the same problem across the PR's diff (other inputs, other branches, other functions with the same shape) and fix them together
 4. Before writing new logic, check whether the codebase already has a helper that does it (a validator, a query, a workflow) and reuse it
@@ -98,7 +98,7 @@ Summarize:
 Before applying fixes, look for project-specific conventions by:
 
 * Checking available skills — a project may have a dedicated conventions or language-specific review skill
-* Finding existing usage near the affected code: `find_symbol` for the definitions involved, `ast-grep` for call sites and code patterns, `rg` for strings and config
+* Finding existing usage near the affected code: `gmem code find` for the definitions involved, `ast-grep` for call sites and code patterns, `rg` for strings and config
 
 Prefer patterns already established in the project over inventing new ones.
 
